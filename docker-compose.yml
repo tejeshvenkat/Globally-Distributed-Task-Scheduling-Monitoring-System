@@ -1,0 +1,102 @@
+version: "3.8"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: task-scheduler-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: task_scheduler
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: task-scheduler-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build: .
+    container_name: task-scheduler-api
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/task_scheduler
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker-us:
+    build: .
+    container_name: task-scheduler-worker-us
+    command: celery -A app.workers.celery_app worker -Q us-tasks,celery -n us-worker@%h -l info --concurrency=2
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/task_scheduler
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      REGION: US
+    depends_on:
+      - api
+      - postgres
+      - redis
+
+  worker-india:
+    build: .
+    container_name: task-scheduler-worker-india
+    command: celery -A app.workers.celery_app worker -Q india-tasks -n india-worker@%h -l info --concurrency=2
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/task_scheduler
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      REGION: India
+    depends_on:
+      - api
+      - postgres
+      - redis
+
+  worker-eu:
+    build: .
+    container_name: task-scheduler-worker-eu
+    command: celery -A app.workers.celery_app worker -Q eu-tasks -n eu-worker@%h -l info --concurrency=2
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/task_scheduler
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      REGION: EU
+    depends_on:
+      - api
+      - postgres
+      - redis
+
+  beat:
+    build: .
+    container_name: task-scheduler-beat
+    command: celery -A app.workers.celery_app beat -l info
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/task_scheduler
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+    depends_on:
+      - redis
+
+volumes:
+  postgres_data:
